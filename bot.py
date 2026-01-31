@@ -1,25 +1,19 @@
 """
 Roblox Outfit Fetcher Discord Bot
 A Discord bot that fetches outfit information from Roblox
-
-This bot can:
-1. Fetch outfit details from Roblox outfit IDs
-2. Fetch a user's avatar information
-3. Display all asset IDs (hair, shirt, pants, accessories, etc.)
 """
 
 import discord
 from discord import app_commands
-from discord.ext import commands
 import aiohttp
 import json
 from typing import Optional
 import os
 
-# Bot configuration
+# Bot configuration - NO privileged intents needed!
 intents = discord.Intents.default()
-intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = discord.Client(intents=intents)
+tree = app_commands.CommandTree(bot)
 
 # Roblox API endpoints
 ROBLOX_OUTFIT_DETAILS = "https://avatar.roblox.com/v1/outfits/{outfit_id}/details"
@@ -28,7 +22,6 @@ ROBLOX_USER_OUTFITS = "https://avatar.roblox.com/v1/users/{user_id}/outfits?page
 ROBLOX_USER_LOOKUP = "https://users.roblox.com/v1/usernames/users"
 ROBLOX_THUMBNAIL = "https://thumbnails.roblox.com/v1/users/avatar?userIds={user_id}&size=150x150&format=Png&isCircular=false"
 ROBLOX_OUTFIT_THUMBNAIL = "https://thumbnails.roblox.com/v1/users/outfits?userOutfitIds={outfit_id}&size=150x150&format=Png&isCircular=false"
-ROBLOX_ASSET_INFO = "https://economy.roblox.com/v2/assets/{asset_id}/details"
 
 # Asset type mapping
 ASSET_TYPE_NAMES = {
@@ -106,30 +99,7 @@ async def get_user_id_from_username(session: aiohttp.ClientSession, username: st
 
 def categorize_assets(assets: list) -> dict:
     """Categorize assets by their type."""
-    categories = {
-        "Face Accessory": [],
-        "Hair Accessory": [],
-        "Hat": [],
-        "Neck Accessory": [],
-        "Shoulder Accessory": [],
-        "Waist Accessory": [],
-        "Back Accessory": [],
-        "Front Accessory": [],
-        "Dynamic Head": [],
-        "Head": [],
-        "Face": [],
-        "Left Arm": [],
-        "Right Arm": [],
-        "Left Leg": [],
-        "Right Leg": [],
-        "Torso": [],
-        "Shirt": [],
-        "Pants": [],
-        "T-Shirt": [],
-        "Layered Clothing": [],
-        "Animations": [],
-        "Other": [],
-    }
+    categories = {}
     
     for asset in assets:
         asset_type = asset.get("assetType", {})
@@ -138,31 +108,16 @@ def categorize_assets(assets: list) -> dict:
         
         type_name = ASSET_TYPE_NAMES.get(type_id, f"Unknown Type ({type_id})")
         
-        # Categorize
-        if type_name in categories:
-            categories[type_name].append(asset_id)
-        elif "Layered Clothing" in type_name:
-            categories["Layered Clothing"].append(asset_id)
-        elif "Animation" in type_name:
-            categories["Animations"].append(asset_id)
-        else:
-            categories["Other"].append(asset_id)
+        if type_name not in categories:
+            categories[type_name] = []
+        categories[type_name].append(asset_id)
     
-    # Remove empty categories
-    return {k: v for k, v in categories.items() if v}
+    return categories
 
 
-def rgb_to_hex(color_value: int) -> str:
-    """Convert RGB integer to hex color code."""
-    r = (color_value >> 16) & 255
-    g = (color_value >> 8) & 255
-    b = color_value & 255
-    return f"#{r:02X}{g:02X}{b:02X}"
-
-
-def create_outfit_embed(outfit_data: dict, thumbnail_url: str = None) -> discord.Embed:
+def create_outfit_embed(outfit_data: dict, thumbnail_url: str = None, title_override: str = None) -> discord.Embed:
     """Create a Discord embed from outfit data."""
-    name = outfit_data.get("name", "Unknown Outfit")
+    name = title_override or outfit_data.get("name", "Unknown Outfit")
     outfit_id = outfit_data.get("id", "Unknown")
     
     embed = discord.Embed(
@@ -180,7 +135,6 @@ def create_outfit_embed(outfit_data: dict, thumbnail_url: str = None) -> discord
     # Add asset fields
     for category, ids in categorized.items():
         if ids:
-            # Format IDs as comma-separated string
             id_str = ", ".join(str(id) for id in ids)
             embed.add_field(
                 name=f"**{category}**",
@@ -190,18 +144,10 @@ def create_outfit_embed(outfit_data: dict, thumbnail_url: str = None) -> discord
     
     # Body colors
     body_colors = outfit_data.get("bodyColor3s", outfit_data.get("bodyColors", {}))
-    if body_colors:
-        # Check if it's RGB values or hex
-        if isinstance(body_colors, dict):
-            # Get head color as representative body color
-            if "headColor3" in body_colors:
-                color = body_colors["headColor3"]
-                hex_color = f"#{color['r']:02X}{color['g']:02X}{color['b']:02X}"
-            elif "headColorId" in body_colors:
-                # It's using BrickColor IDs, we'll just note this
-                hex_color = f"BrickColor ID: {body_colors.get('headColorId', 'Unknown')}"
-            else:
-                hex_color = "Unknown"
+    if body_colors and isinstance(body_colors, dict):
+        if "headColor3" in body_colors:
+            color = body_colors["headColor3"]
+            hex_color = f"#{int(color.get('r', 0)*255):02X}{int(color.get('g', 0)*255):02X}{int(color.get('b', 0)*255):02X}"
             embed.add_field(name="**Body Color**", value=hex_color, inline=False)
     
     # Scales
@@ -210,51 +156,7 @@ def create_outfit_embed(outfit_data: dict, thumbnail_url: str = None) -> discord
         scale_text = f"Height: {scales.get('height', 1.0)}, Width: {scales.get('width', 1.0)}, Head: {scales.get('head', 1.0)}"
         embed.add_field(name="**Scales**", value=scale_text, inline=False)
     
-    # Accessory Blob Data (like in Bloxiana)
-    if assets:
-        # Create simplified accessory blob
-        accessory_blob = []
-        for asset in assets:
-            asset_type = asset.get("assetType", {})
-            type_name = ASSET_TYPE_NAMES.get(asset_type.get("id", 0), "Unknown")
-            
-            # Get meta data if available
-            meta = asset.get("meta", {})
-            
-            blob_entry = {
-                "AssetId": asset.get("id"),
-                "AccessoryType": type_name.replace(" Accessory", "").replace(" ", ""),
-            }
-            
-            # Add position/rotation/scale if available
-            if meta:
-                if "position" in meta:
-                    blob_entry["Position"] = meta["position"]
-                if "rotation" in meta:
-                    blob_entry["Rotation"] = meta["rotation"]
-                if "scale" in meta:
-                    blob_entry["Scale"] = meta["scale"]
-                if "puffiness" in meta:
-                    blob_entry["Puffiness"] = meta["puffiness"]
-                if "order" in meta:
-                    blob_entry["Order"] = meta["order"]
-            
-            accessory_blob.append(blob_entry)
-        
-        # Only show blob if there's interesting data
-        has_meta = any("Position" in entry or "Rotation" in entry for entry in accessory_blob)
-        if has_meta:
-            # Truncate if too long
-            blob_str = json.dumps(accessory_blob, indent=2)
-            if len(blob_str) > 1000:
-                blob_str = blob_str[:997] + "..."
-            embed.add_field(
-                name="**AccessoryBlob Data**",
-                value=f"```json\n{blob_str}\n```",
-                inline=False
-            )
-    
-    embed.set_footer(text=f"Outfit ID: {outfit_id}")
+    embed.set_footer(text=f"ID: {outfit_id}")
     
     return embed
 
@@ -264,20 +166,19 @@ async def on_ready():
     """Called when the bot is ready."""
     print(f"✅ {bot.user} is now running!")
     try:
-        synced = await bot.tree.sync()
+        synced = await tree.sync()
         print(f"✅ Synced {len(synced)} command(s)")
     except Exception as e:
         print(f"❌ Error syncing commands: {e}")
 
 
-@bot.tree.command(name="outfit", description="Get outfit details from a Roblox outfit ID")
+@tree.command(name="outfit", description="Get outfit details from a Roblox outfit ID")
 @app_commands.describe(outfit_id="The Roblox outfit ID to look up")
 async def outfit_command(interaction: discord.Interaction, outfit_id: int):
     """Fetch and display outfit information."""
     await interaction.response.defer()
     
     async with aiohttp.ClientSession() as session:
-        # Fetch outfit details
         outfit_url = ROBLOX_OUTFIT_DETAILS.format(outfit_id=outfit_id)
         outfit_data = await fetch_json(session, outfit_url)
         
@@ -291,56 +192,34 @@ async def outfit_command(interaction: discord.Interaction, outfit_id: int):
             )
             return
         
-        # Fetch thumbnail
         thumb_url = ROBLOX_OUTFIT_THUMBNAIL.format(outfit_id=outfit_id)
         thumb_data = await fetch_json(session, thumb_url)
         thumbnail = None
         if thumb_data and thumb_data.get("data"):
             thumbnail = thumb_data["data"][0].get("imageUrl")
         
-        # Create and send embed
         embed = create_outfit_embed(outfit_data, thumbnail)
         await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="avatar", description="Get a Roblox user's current avatar")
-@app_commands.describe(
-    username="The Roblox username to look up",
-    user_id="Or use a Roblox user ID instead"
-)
-async def avatar_command(
-    interaction: discord.Interaction, 
-    username: str = None, 
-    user_id: int = None
-):
+@tree.command(name="avatar", description="Get a Roblox user's current avatar")
+@app_commands.describe(username="The Roblox username to look up")
+async def avatar_command(interaction: discord.Interaction, username: str):
     """Fetch and display a user's avatar information."""
     await interaction.response.defer()
     
-    if not username and not user_id:
-        await interaction.followup.send(
-            embed=discord.Embed(
-                title="❌ Error",
-                description="Please provide either a username or user ID",
-                color=discord.Color.red()
-            )
-        )
-        return
-    
     async with aiohttp.ClientSession() as session:
-        # Get user ID from username if needed
-        if username and not user_id:
-            user_id = await get_user_id_from_username(session, username)
-            if not user_id:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ Error",
-                        description=f"Could not find user: {username}",
-                        color=discord.Color.red()
-                    )
+        user_id = await get_user_id_from_username(session, username)
+        if not user_id:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=f"Could not find user: {username}",
+                    color=discord.Color.red()
                 )
-                return
+            )
+            return
         
-        # Fetch avatar details
         avatar_url = ROBLOX_USER_AVATAR.format(user_id=user_id)
         avatar_data = await fetch_json(session, avatar_url)
         
@@ -348,67 +227,41 @@ async def avatar_command(
             await interaction.followup.send(
                 embed=discord.Embed(
                     title="❌ Error",
-                    description=f"Could not fetch avatar for user ID: {user_id}",
+                    description=f"Could not fetch avatar for: {username}",
                     color=discord.Color.red()
                 )
             )
             return
         
-        # Fetch thumbnail
         thumb_url = ROBLOX_THUMBNAIL.format(user_id=user_id)
         thumb_data = await fetch_json(session, thumb_url)
         thumbnail = None
         if thumb_data and thumb_data.get("data"):
             thumbnail = thumb_data["data"][0].get("imageUrl")
         
-        # Add user info to data for embed
-        avatar_data["name"] = username or f"User {user_id}"
         avatar_data["id"] = user_id
-        
-        # Create and send embed
-        embed = create_outfit_embed(avatar_data, thumbnail)
-        embed.title = f"🎮 {avatar_data['name']}'s Avatar"
+        embed = create_outfit_embed(avatar_data, thumbnail, f"🎮 {username}'s Avatar")
         await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="outfits", description="List a Roblox user's saved outfits")
-@app_commands.describe(
-    username="The Roblox username to look up",
-    user_id="Or use a Roblox user ID instead"
-)
-async def outfits_command(
-    interaction: discord.Interaction,
-    username: str = None,
-    user_id: int = None
-):
+@tree.command(name="outfits", description="List a Roblox user's saved outfits")
+@app_commands.describe(username="The Roblox username to look up")
+async def outfits_command(interaction: discord.Interaction, username: str):
     """List a user's saved outfits."""
     await interaction.response.defer()
     
-    if not username and not user_id:
-        await interaction.followup.send(
-            embed=discord.Embed(
-                title="❌ Error",
-                description="Please provide either a username or user ID",
-                color=discord.Color.red()
-            )
-        )
-        return
-    
     async with aiohttp.ClientSession() as session:
-        # Get user ID from username if needed
-        if username and not user_id:
-            user_id = await get_user_id_from_username(session, username)
-            if not user_id:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ Error",
-                        description=f"Could not find user: {username}",
-                        color=discord.Color.red()
-                    )
+        user_id = await get_user_id_from_username(session, username)
+        if not user_id:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=f"Could not find user: {username}",
+                    color=discord.Color.red()
                 )
-                return
+            )
+            return
         
-        # Fetch outfits list
         outfits_url = ROBLOX_USER_OUTFITS.format(user_id=user_id)
         outfits_data = await fetch_json(session, outfits_url)
         
@@ -422,14 +275,13 @@ async def outfits_command(
             )
             return
         
-        # Create embed with outfit list
         embed = discord.Embed(
-            title=f"👕 {username or f'User {user_id}'}'s Saved Outfits",
+            title=f"👕 {username}'s Saved Outfits",
             color=discord.Color.green()
         )
         
         outfit_list = []
-        for outfit in outfits_data["data"][:25]:  # Limit to 25
+        for outfit in outfits_data["data"][:25]:
             outfit_id = outfit.get("id")
             outfit_name = outfit.get("name", "Unnamed")
             outfit_list.append(f"**{outfit_name}** (ID: `{outfit_id}`)")
@@ -442,7 +294,6 @@ async def outfits_command(
 
 # Run the bot
 if __name__ == "__main__":
-    # Get token from environment variable
     token = os.getenv("DISCORD_BOT_TOKEN")
     
     if not token:
